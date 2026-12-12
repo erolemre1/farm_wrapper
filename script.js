@@ -78,7 +78,7 @@ const DEFAULT_MORNING_REMINDER = {
 let morningReminderTimerId = null;
 let cachedPermissionsApiNotifState = null;
 let notificationPermissionWatcherBound = false;
-let notifModalShownThisSession = false;
+let notifNativePromptInFlight = false;
 
 function parseRouteFromHash() {
     const rawHash = window.location.hash.slice(1);
@@ -5383,13 +5383,20 @@ async function checkMorningReminderDue() {
 }
 
 function shouldShowNotificationPermissionModal() {
-    if (notifModalShownThisSession) return false;
+    if (notifNativePromptInFlight) return false;
     if (sessionStorage.getItem("loggedIn") !== "true") return false;
     const env = getMobileNotificationEnv();
     if (!env.isSecure || env.iosNeedsInstall || !env.supportsNotification) return false;
-    if (Notification.permission !== 'default') return false;
+    // İzin verilmediği sürece (default veya denied) uygulamaya her girişte sor
+    if (env.permission === 'granted' || Notification.permission === 'granted') return false;
+
+    const modal = document.getElementById('notificationPermissionModal');
+    if (modal && modal.style.display === 'flex') return false;
     const installModal = document.getElementById('installModal');
     if (installModal && installModal.style.display === 'flex') return false;
+    const camModal = document.getElementById('cameraCaptureModal');
+    if (camModal && camModal.style.display === 'flex') return false;
+    if (typeof isScanning !== 'undefined' && isScanning) return false;
     return true;
 }
 
@@ -5397,11 +5404,34 @@ function showNotificationPermissionModal() {
     if (!shouldShowNotificationPermissionModal()) return;
     const modal = document.getElementById('notificationPermissionModal');
     if (!modal) return;
-    notifModalShownThisSession = true;
+
+    const env = getMobileNotificationEnv();
+    const cfg = getMorningReminderConfig();
+    const iconEl = document.getElementById('notifModalIcon');
+    const titleEl = document.getElementById('notifModalTitle');
+    const textEl = document.getElementById('notifModalText');
+    const acceptBtn = document.getElementById('notifModalAcceptBtn');
+
+    if (env.permission === 'denied') {
+        if (iconEl) iconEl.innerText = '🔕';
+        if (titleEl) titleEl.innerText = 'Bildirim İzni Kapalı';
+        if (textEl) {
+            textEl.innerHTML = `Sabah <strong>${escapeHtml(cfg.time || '08:00')}</strong> süt ve kayıt hatırlatmalarını alabilmek için tarayıcı bildirim iznine ihtiyaç var. Daha önce reddedildiği için tarayıcı ayarlarından açabilirsiniz.`;
+        }
+        if (acceptBtn) acceptBtn.innerText = 'İzni Aç / Kontrol Et';
+    } else {
+        if (iconEl) iconEl.innerText = '🔔';
+        if (titleEl) titleEl.innerText = 'Sabah Bildirimlerini Açın';
+        if (textEl) {
+            textEl.innerHTML = `Her sabah saat <strong>${escapeHtml(cfg.time || '08:00')}</strong>'de bugünkü süt sağım ve hayvan kayıtlarını güncellemeniz için hatırlatma bildirimi almak ister misiniz?`;
+        }
+        if (acceptBtn) acceptBtn.innerText = 'İzin Ver';
+    }
+
     modal.style.display = 'flex';
 }
 
-function scheduleNotificationPermissionModal(delayMs = 800) {
+function scheduleNotificationPermissionModal(delayMs = 700) {
     setTimeout(() => {
         showNotificationPermissionModal();
     }, delayMs);
@@ -5415,9 +5445,13 @@ window.closeNotificationPermissionModal = function () {
 window.acceptNotificationPermissionModal = function () {
     // Modalı kapat ve kullanıcının doğrudan tıklamasıyla tarayıcı iznini senkron iste
     closeNotificationPermissionModal();
+    notifNativePromptInFlight = true;
 
+    const envBefore = getMobileNotificationEnv();
     requestBrowserNotificationPermission().then(async (result) => {
         await syncNotificationPermissionState();
+        setTimeout(() => { notifNativePromptInFlight = false; }, 500);
+
         if (result === 'granted' || getMobileNotificationEnv().permission === 'granted') {
             const current = getMorningReminderConfig();
             const [h, m] = String(current.time || '08:00').split(':').map(Number);
@@ -5449,6 +5483,29 @@ window.acceptNotificationPermissionModal = function () {
             if (currentView === 'notificationsView') {
                 renderNotificationsView();
             }
+            // İzin zaten denied idiyse kullanıcıya tarayıcıdan nasıl açacağını göster
+            if (result === 'denied' && envBefore.permission === 'denied') {
+                const originText = escapeHtml(window.location.origin || window.location.href);
+                Swal.fire({
+                    title: 'Tarayıcı İzni Kapalı',
+                    html: `
+                        <div style="text-align: left; font-size: 0.9rem; line-height: 1.5;">
+                            <p style="margin-top: 0;"><b>${originText}</b> için bildirim izni tarayıcıda daha önce engellenmiş.</p>
+                            <ol style="margin: 0; padding-left: 1.2rem;">
+                                <li>Adres çubuğunun solundaki <b>ayar simgesi → İzinler → Bildirimler → İzin ver</b> seçin.</li>
+                                <li>Aşağıdan <b>Sayfayı Yenile</b> butonuna dokunun.</li>
+                            </ol>
+                        </div>
+                    `,
+                    icon: 'warning',
+                    showCancelButton: true,
+                    confirmButtonText: '↻ Sayfayı Yenile',
+                    cancelButtonText: 'Kapat',
+                    confirmButtonColor: '#0056b3'
+                }).then(res => {
+                    if (res.isConfirmed) window.location.reload();
+                });
+            }
         }
     });
 };
@@ -5460,7 +5517,7 @@ function initMorningReminderSystem() {
 
     syncNotificationPermissionState();
     checkMorningReminderDue();
-    scheduleNotificationPermissionModal(800);
+    scheduleNotificationPermissionModal(700);
 
     if (!morningReminderTimerId) {
         morningReminderTimerId = setInterval(() => {
@@ -5476,6 +5533,10 @@ document.addEventListener('visibilitychange', () => {
         }
         syncNotificationPermissionState();
         checkMorningReminderDue();
+        // Uygulamayı arka plandan tekrar açtığında izin hâlâ verilmemişse modalı tekrar göster
+        if (currentView !== 'notificationsView') {
+            scheduleNotificationPermissionModal(450);
+        }
     }
 });
 
