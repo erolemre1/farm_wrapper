@@ -3447,3 +3447,43 @@ body.dark-mode .notif-textarea {
 body.dark-mode .notif-footnote {
     color: #94a3b8 !important;
 }
+
+.notif-modal-close {
+    color: #555;
+    top: 10px;
+    right: 15px;
+}
+
+.notif-modal-text {
+    color: #555;
+    font-size: 0.95rem;
+    line-height: 1.5;
+    margin-bottom: 20px;
+}
+
+.notif-modal-actions {
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+}
+
+.notif-modal-actions button {
+    flex: 1;
+    margin: 0;
+    padding: 12px;
+    font-size: 1rem;
+}
+
+.notif-modal-later-btn {
+    background: #e2e3e5;
+    color: #333;
+}
+
+body.dark-mode .notif-modal-close {
+    color: #cbd5e1;
+}
+
+body.dark-mode .notif-modal-later-btn {
+    background: #334155;
+    color: #e2e8f0;
+}

@@ -404,6 +404,21 @@
         </div>
     </div>
 </div>
+<!-- YENİ: Bildirim İzni Modalı -->
+<div id="notificationPermissionModal" class="modal" style="z-index: 10002;">
+    <div class="modal-content install-card notif-modal-card">
+        <span class="close-modal notif-modal-close" onclick="closeNotificationPermissionModal(true)">&times;</span>
+        <div style="font-size: 3.4rem; margin-bottom: 10px;">🔔</div>
+        <h3 style="margin-top: 0;">Sabah Bildirimlerini Açın</h3>
+        <p class="notif-modal-text">
+            Her sabah saat <strong>08:00</strong>'de bugünkü süt sağım ve hayvan kayıtlarını güncellemeniz için hatırlatma bildirimi almak ister misiniz?
+        </p>
+        <div class="notif-modal-actions">
+            <button type="button" class="btn-success" onclick="acceptNotificationPermissionModal()">İzin Ver</button>
+            <button type="button" class="notif-modal-later-btn" onclick="closeNotificationPermissionModal(true)">Daha Sonra</button>
+        </div>
+    </div>
+</div>
     <script src="./script.js"></script>
 </body>
 

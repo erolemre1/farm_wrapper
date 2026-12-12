@@ -78,8 +78,7 @@ const DEFAULT_MORNING_REMINDER = {
 let morningReminderTimerId = null;
 let cachedPermissionsApiNotifState = null;
 let notificationPermissionWatcherBound = false;
-let notifAutoPromptTriggeredThisSession = false;
-let notifFirstTapListenerBound = false;
+let notifModalShownThisSession = false;
 
 function parseRouteFromHash() {
     const rawHash = window.location.hash.slice(1);
@@ -131,10 +130,6 @@ function showApp(fromLogin = false) {
     switchView(initialView, false, animalId);
     if (db && !isDataLoaded && !isDataLoading) {
         loadData();
-    }
-    if (fromLogin) {
-        // Giriş Yap tıklamasıyla eşzamanlı olarak tarayıcının yerel bildirim izni penceresini aç
-        requestNotificationPermissionOnFirstOpen();
     }
     setTimeout(() => initMorningReminderSystem(), 0);
 }
@@ -5109,6 +5104,7 @@ window.closeInstallModal = function() {
     // "installPromptShown" çerezini "true" değeriyle 1 GÜNLÜK (1) oluştur.
     // Eğer 3 gün sormasın isterseniz buradaki 1 değerini 3 yapabilirsiniz.
     setCookie('installPromptShown', 'true', 1);
+    scheduleNotificationPermissionModal(450);
 };
 
 // 5. Yükle Butonuna Basılma Olayı (Android & Masaüstü)
@@ -5386,57 +5382,81 @@ async function checkMorningReminderDue() {
     }
 }
 
-function requestNotificationPermissionOnFirstOpen() {
-    if (notifAutoPromptTriggeredThisSession) return;
+function shouldShowNotificationPermissionModal() {
+    if (notifModalShownThisSession) return false;
+    if (sessionStorage.getItem("loggedIn") !== "true") return false;
     const env = getMobileNotificationEnv();
-    if (!env.isSecure || env.iosNeedsInstall || !env.supportsNotification) return;
-    if (Notification.permission !== 'default') return;
-    if (getCookie('notifAutoPromptShown')) return;
+    if (!env.isSecure || env.iosNeedsInstall || !env.supportsNotification) return false;
+    if (Notification.permission !== 'default') return false;
+    if (getCookie('notifPromptModalDismissed')) return false;
+    const installModal = document.getElementById('installModal');
+    if (installModal && installModal.style.display === 'flex') return false;
+    return true;
+}
 
-    notifAutoPromptTriggeredThisSession = true;
+function showNotificationPermissionModal() {
+    if (!shouldShowNotificationPermissionModal()) return;
+    const modal = document.getElementById('notificationPermissionModal');
+    if (!modal) return;
+    notifModalShownThisSession = true;
+    modal.style.display = 'flex';
+}
 
-    // Tarayıcının yerel bildirim izni penceresini (kamera izni gibi) doğrudan aç
+function scheduleNotificationPermissionModal(delayMs = 800) {
+    setTimeout(() => {
+        showNotificationPermissionModal();
+    }, delayMs);
+}
+
+window.closeNotificationPermissionModal = function (rememberDismiss = false) {
+    const modal = document.getElementById('notificationPermissionModal');
+    if (modal) modal.style.display = 'none';
+    if (rememberDismiss) {
+        setCookie('notifPromptModalDismissed', 'true', 1);
+    }
+};
+
+window.acceptNotificationPermissionModal = function () {
+    // Modalı kapat ve kullanıcının doğrudan tıklamasıyla tarayıcı iznini senkron iste
+    closeNotificationPermissionModal(false);
+
     requestBrowserNotificationPermission().then(async (result) => {
         await syncNotificationPermissionState();
-        if (result === 'granted') {
+        if (result === 'granted' || getMobileNotificationEnv().permission === 'granted') {
             const current = getMorningReminderConfig();
-            if (!current.enabled) {
-                const [h, m] = String(current.time || '08:00').split(':').map(Number);
-                const targetMinutes = (h || 8) * 60 + (m || 0);
-                const now = new Date();
-                const nowMinutes = now.getHours() * 60 + now.getMinutes();
-                const nextLastSentDate = nowMinutes >= targetMinutes ? getTodayDateString() : '';
-                await saveMorningReminderConfig({
-                    ...current,
-                    enabled: true,
-                    lastSentDate: nextLastSentDate
-                });
-                await syncPeriodicMorningRegistration(true);
-            }
+            const [h, m] = String(current.time || '08:00').split(':').map(Number);
+            const targetMinutes = (h || 8) * 60 + (m || 0);
+            const now = new Date();
+            const nowMinutes = now.getHours() * 60 + now.getMinutes();
+            const nextLastSentDate = nowMinutes >= targetMinutes ? getTodayDateString() : '';
+
+            await saveMorningReminderConfig({
+                ...current,
+                enabled: true,
+                lastSentDate: nextLastSentDate
+            });
+            await syncPeriodicMorningRegistration(true);
             updateTopNotificationIndicator();
             if (currentView === 'notificationsView') {
                 renderNotificationsView();
             }
+
+            Swal.fire({
+                title: 'Bildirimler Açıldı! 🔔',
+                text: `Her sabah saat ${current.time || '08:00'} için kayıt ve süt hatırlatıcısı aktif edildi.`,
+                icon: 'success',
+                timer: 2000,
+                showConfirmButton: false
+            });
         } else {
-            // Kullanıcı kapattıysa veya reddettiyse 3 gün boyunca tekrar sorup Chrome'un otomatik engeline düşürme
-            setCookie('notifAutoPromptShown', 'true', 3);
+            setCookie('notifPromptModalDismissed', 'true', 1);
+            updateTopNotificationIndicator();
+            if (currentView === 'notificationsView') {
+                renderNotificationsView();
+            }
         }
     });
-}
-
-function bindFirstTapNotificationPromptIfNeeded() {
-    if (notifFirstTapListenerBound || notifAutoPromptTriggeredThisSession) return;
-    const env = getMobileNotificationEnv();
-    if (!env.isSecure || env.iosNeedsInstall || !env.supportsNotification) return;
-    if (Notification.permission !== 'default') return;
-    if (getCookie('notifAutoPromptShown')) return;
-
-    notifFirstTapListenerBound = true;
-    const mainAppEl = document.getElementById('mainApp') || document;
-    mainAppEl.addEventListener('click', () => {
-        requestNotificationPermissionOnFirstOpen();
-    }, { once: true, capture: true });
-}
+};
 
 function initMorningReminderSystem() {
     if (typeof navigator.clearAppBadge === 'function') {
@@ -5445,7 +5465,7 @@ function initMorningReminderSystem() {
 
     syncNotificationPermissionState();
     checkMorningReminderDue();
-    bindFirstTapNotificationPromptIfNeeded();
+    scheduleNotificationPermissionModal(800);
 
     if (!morningReminderTimerId) {
         morningReminderTimerId = setInterval(() => {
