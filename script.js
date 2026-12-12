@@ -5447,9 +5447,9 @@ function renderNotificationsView() {
         const originLabel = escapeHtml(window.location.origin || window.location.href);
         guidanceHtml = `
             <div class="notif-banner notif-banner-warning">
-                ⚠️ <strong>Tarayıcı bu site için bildirim iznini "engelli" bildiriyor</strong> (<code>${originLabel}</code>).<br>
-                • Telefon genelinde bildirimler açık olsa bile, tarayıcıda <strong>bu siteye özel izin</strong> kapalı kalmış olabilir (veya Gizli Sekme kullanılıyor olabilir).<br>
-                • Adres çubuğundaki <strong>kilit / ayar simgesi → İzinler → Bildirimler → İzin Ver</strong> yaptıktan sonra aşağıdaki yenileme butonuna basın.
+                ⚠️ <strong>Chrome bu siteyi otomatik olarak engellemiş</strong> (<code>${originLabel}</code>).<br>
+                • Chrome → Ayarlar → Site ayarları → Bildirimler → <em>İzin verilmiyor</em> listesinde sitenin üstüne değil, <strong>sağındaki ⋮ (üç nokta)</strong> simgesine dokunup <strong>İzin ver / Kaldır</strong> seçin.<br>
+                • Veya bu sitedeyken adres çubuğunun solundaki <strong>ayar simgesi → İzinler → Bildirimler → İzin ver</strong> yapın.
                 <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap;">
                     <button type="button" class="btn-info" style="margin: 0; padding: 0.45rem 0.8rem;" onclick="recheckNotificationPermission()">🔄 İzni Tekrar Kontrol Et</button>
                     <button type="button" class="btn-secondary" style="margin: 0; padding: 0.45rem 0.8rem; font-size: 0.8rem;" onclick="window.location.reload()">↻ Sayfayı Yenile</button>
@@ -5543,13 +5543,15 @@ function renderNotificationsView() {
 }
 
 async function ensureNotificationPermissionInteractive() {
-    await syncNotificationPermissionState();
+    // ÖNEMLİ: Notification.requestPermission() çağrısından önce await kullanma;
+    // aksi halde mobil Chrome/Safari kullanıcı tıklaması (user gesture) bağlamını kaybeder
+    // ve siteyi "Otomatik olarak engellendi" listesine alabilir.
     const env = getMobileNotificationEnv();
 
     if (env.isFileProtocol) {
         Swal.fire({
             title: 'Yerel Dosyada (file://) Çalışmaz',
-            html: 'Uygulamayı doğrudan <code>index.html</code> dosyasına çift tıklayarak açtınız. Tarayıcılar <code>file://</code> adreslerinde bildirim iznini otomatik engeller.<br><br>Lütfen <b>GitHub Pages (HTTPS)</b> veya <b>http://localhost</b> üzerinden açarak deneyin.',
+            html: 'Uygulamayı doğrudan <code>index.html</code> dosyasına çift tıklayarak açtınız. Tarayıcılar <code>file://</code> adreslerinde bildirim iznini otomatik engeller.<br><br>Lütfen <b>HTTPS</b> veya <b>http://localhost</b> üzerinden açarak deneyin.',
             icon: 'warning',
             confirmButtonText: 'Anladım'
         });
@@ -5577,11 +5579,11 @@ async function ensureNotificationPermissionInteractive() {
         Swal.fire({ title: 'Desteklenmiyor', text: 'Bu tarayıcı bildirim özelliğini desteklemiyor.', icon: 'error', confirmButtonText: 'Tamam' });
         return false;
     }
-    if (env.permission === 'granted') {
+    if (Notification.permission === 'granted' || env.permission === 'granted') {
         return true;
     }
 
-    // Tarayıcıya izni her zaman taze olarak sor (ayarlardan yeni açıldıysa veya sıfırlandıysa hemen yakalar)
+    // Kullanıcı tıklamasıyla eşzamanlı olarak tarayıcıdan izin iste
     const result = await requestBrowserNotificationPermission();
     await syncNotificationPermissionState();
 
@@ -5594,15 +5596,15 @@ async function ensureNotificationPermissionInteractive() {
     if (result === 'denied') {
         const originText = escapeHtml(window.location.origin || window.location.href);
         Swal.fire({
-            title: 'Tarayıcı Site İzni Kapalı',
+            title: 'Chrome Siteyi Otomatik Engellemiş',
             html: `
                 <div style="text-align: left; font-size: 0.9rem; line-height: 1.5;">
-                    <p style="margin-top: 0;">Telefonunuzun genel bildirimleri açık olsa bile tarayıcı şu an <b>${originText}</b> sitesi için <code>denied</code> (engelli) döndürüyor.</p>
-                    <p style="margin-bottom: 6px;"><b>Kontrol edilecek 3 nokta:</b></p>
+                    <p style="margin-top: 0;">Chrome şu an <b>${originText}</b> için bildirimi engelliyor.</p>
+                    <p style="margin-bottom: 6px;"><b>Nasıl açılır?</b></p>
                     <ol style="margin: 0; padding-left: 1.2rem;">
-                        <li><b>Site izni:</b> Adres çubuğundaki kilit/ayar simgesine (veya Android'de ⋮ → Bilgi → İzinler) dokunup <b>Bildirimler → İzin Ver</b> seçin.</li>
-                        <li><b>Gizli Sekme:</b> Gizli sekmede tarayıcılar bildirimleri otomatik engeller; normal sekmede açın.</li>
-                        <li><b>Yeni açtıysanız:</b> Aşağıdaki <b>Sayfayı Yenile</b> butonuna basarak yeni iznin geçerli olmasını sağlayın.</li>
+                        <li>Chrome → Ayarlar → Site ayarları → Bildirimler → <b>İzin verilmiyor</b> listesinde sitenin üzerine değil, <b>sağındaki ⋮ (üç nokta)</b> simgesine dokunup <b>İzin ver / Kaldır</b> seçin.</li>
+                        <li>Aynı ekranda <i>"İstekler nasıl gösterilsin?"</i> bölümünü geçici olarak <b>Tüm istekleri genişlet</b> yapabilirsiniz.</li>
+                        <li>Veya uygulamadayken adres çubuğunun solundaki <b>ayar simgesi → İzinler → Bildirimler → İzin ver</b> seçip aşağıdan <b>Sayfayı Yenile</b>'ye basın.</li>
                     </ol>
                 </div>
             `,
