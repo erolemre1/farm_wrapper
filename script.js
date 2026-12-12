@@ -5139,15 +5139,8 @@ document.addEventListener('touchmove', (e) => {
 });
 
 /* ============================================================================
-   SABAH HATIRLATICISI (MOBİL BİLDİRİM + TEST BUTONLARI)
+   SABAH HATIRLATICISI (MOBİL BİLDİRİM)
    ============================================================================ */
-
-const REMINDER_TARGET_VIEWS = [
-    { url: './index.html#milk', label: '🥛 Süt & Sağım Girişi' },
-    { url: './index.html#home', label: '🏠 Ana Sayfa (Özet Panel)' },
-    { url: './index.html#animals', label: '📋 Hayvan Listesi (Sürü)' },
-    { url: './index.html#add-animal', label: '➕ Yeni Hayvan Ekle' }
-];
 
 function getMorningReminderConfig() {
     if (farmSettings.morningReminder && typeof farmSettings.morningReminder === 'object') {
@@ -5597,10 +5590,6 @@ function renderNotificationsView() {
         `;
     }
 
-    const targetOptionsHtml = REMINDER_TARGET_VIEWS.map(item =>
-        `<option value="${item.url}" ${(cfg.url || './index.html#milk') === item.url ? 'selected' : ''}>${item.label}</option>`
-    ).join('');
-
     const [targetH, targetM] = String(cfg.time || '08:00').split(':').map(Number);
     const targetMinutes = (targetH || 8) * 60 + (targetM || 0);
     const nowDate = new Date();
@@ -5628,37 +5617,12 @@ function renderNotificationsView() {
             <div class="notif-subsection">
                 <h3>⏰ Hatırlatma Ayarları</h3>
                 <form onsubmit="saveMorningReminderForm(event)">
-                    <div class="health-form-grid">
-                        <div class="form-group" style="margin-bottom: 0;">
-                            <label for="morningReminderTime">Sabah Hatırlatma Saati</label>
-                            <input type="time" id="morningReminderTime" value="${escapeHtml(cfg.time || '08:00')}" required>
-                        </div>
-                        <div class="form-group" style="margin-bottom: 0;">
-                            <label for="morningReminderUrl">Bildirime Tıklanınca Açılacak Ekran</label>
-                            <select id="morningReminderUrl">${targetOptionsHtml}</select>
-                        </div>
-                        <div class="form-group full-span" style="margin-bottom: 0;">
-                            <label for="morningReminderTitle">Bildirim Başlığı</label>
-                            <input type="text" id="morningReminderTitle" value="${escapeHtml(cfg.title)}" maxlength="120" required>
-                        </div>
-                        <div class="form-group full-span" style="margin-bottom: 0;">
-                            <label for="morningReminderBody">Bildirim Mesajı</label>
-                            <textarea id="morningReminderBody" class="notif-textarea" maxlength="260" required>${escapeHtml(cfg.body)}</textarea>
-                        </div>
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label for="morningReminderTime">Sabah Hatırlatma Saati</label>
+                        <input type="time" id="morningReminderTime" value="${escapeHtml(cfg.time || '08:00')}" required>
                     </div>
-                    <button type="submit" class="btn-primary" style="margin-top: 0.85rem;">💾 Ayarları Kaydet</button>
+                    <button type="submit" class="btn-primary" style="margin-top: 0.85rem;">💾 Saati Kaydet</button>
                 </form>
-            </div>
-
-            <div class="notif-subsection">
-                <h3>🧪 Bildirimi Test Et</h3>
-                <p style="font-size: 0.85rem; color: #666; margin-top: 0;">
-                    Cihazınızda bildirimin nasıl göründüğünü ve tıklandığında ilgili sayfayı açtığını hemen test edebilirsiniz.
-                </p>
-                <div class="notif-action-row">
-                    <button type="button" class="btn-info" onclick="sendTestMorningNotification(0)">🔔 Hemen Test Bildirimi Gönder</button>
-                    <button type="button" class="btn-warning" onclick="sendTestMorningNotification(5)">⏱️ 5 Saniye Sonra Test Et</button>
-                </div>
             </div>
 
             <div class="notif-meta-strip">
@@ -5673,10 +5637,6 @@ function renderNotificationsView() {
                     ? '<button type="button" class="btn-secondary" style="margin: 0; padding: 0.3rem 0.65rem; font-size: 0.78rem;" onclick="resetTodayMorningReminderFlag()">Sıfırla</button>'
                     : ''}
             </div>
-
-            <p class="notif-footnote">
-                💡 <strong>İpucu:</strong> "5 Saniye Sonra Test Et" butonuna basıp hemen telefonunuzun ana ekranına geçerek bildirimin bildirim çubuğuna düştüğünü görebilirsiniz. Uygulama tamamen kapalıyken tüm cihazlara kesin push gönderimi sonraki aşamada sunucu desteğiyle eklenebilir.
-            </p>
         </div>
     `;
 }
@@ -5775,7 +5735,7 @@ window.recheckNotificationPermission = async function () {
         renderNotificationsView();
         Swal.fire({
             title: 'İzin Aktif! ✅',
-            text: 'Bildirim izni doğrulandı. Şimdi hatırlatıcıyı açabilir veya test bildirimi gönderebilirsiniz.',
+            text: 'Bildirim izni doğrulandı. Şimdi sabah hatırlatıcısını açabilirsiniz.',
             icon: 'success',
             timer: 1800,
             showConfirmButton: false
@@ -5789,9 +5749,6 @@ window.enableMorningReminder = async function () {
 
     const current = getMorningReminderConfig();
     const time = document.getElementById('morningReminderTime')?.value || current.time || '08:00';
-    const url = document.getElementById('morningReminderUrl')?.value || current.url || './index.html#milk';
-    const title = document.getElementById('morningReminderTitle')?.value.trim() || current.title;
-    const body = document.getElementById('morningReminderBody')?.value.trim() || current.body;
 
     const [h, m] = String(time).split(':').map(Number);
     const targetMinutes = (h || 8) * 60 + (m || 0);
@@ -5805,9 +5762,6 @@ window.enableMorningReminder = async function () {
         ...current,
         enabled: true,
         time,
-        url,
-        title,
-        body,
         lastSentDate: nextLastSentDate
     });
 
@@ -5818,7 +5772,7 @@ window.enableMorningReminder = async function () {
     Swal.fire({
         title: 'Hatırlatıcı Açıldı! 🔔',
         text: nowMinutes >= targetMinutes
-            ? `Hatırlatıcı aktif! Bugün ${time} geçtiği için ilk otomatik hatırlatma yarın ${time}'da gelecek. Aşağıdaki test butonlarıyla hemen deneyebilirsiniz.`
+            ? `Hatırlatıcı aktif! Bugün ${time} geçtiği için ilk otomatik hatırlatma yarın ${time}'da gelecek.`
             : `Her sabah saat ${time} için kayıt ve süt güncelleme hatırlatıcısı aktif edildi.`,
         icon: 'success',
         confirmButtonText: 'Tamam',
@@ -5846,9 +5800,6 @@ window.saveMorningReminderForm = async function (event) {
     event.preventDefault();
     const current = getMorningReminderConfig();
     const time = document.getElementById('morningReminderTime')?.value || '08:00';
-    const url = document.getElementById('morningReminderUrl')?.value || './index.html#milk';
-    const title = document.getElementById('morningReminderTitle')?.value.trim() || DEFAULT_MORNING_REMINDER.title;
-    const body = document.getElementById('morningReminderBody')?.value.trim() || DEFAULT_MORNING_REMINDER.body;
 
     const [h, m] = String(time).split(':').map(Number);
     const targetMinutes = (h || 8) * 60 + (m || 0);
@@ -5859,9 +5810,6 @@ window.saveMorningReminderForm = async function (event) {
     await saveMorningReminderConfig({
         ...current,
         time,
-        url,
-        title,
-        body,
         lastSentDate: nextLastSentDate
     });
 
@@ -5879,72 +5827,6 @@ window.saveMorningReminderForm = async function (event) {
         timer: 1600,
         showConfirmButton: false
     });
-};
-
-window.sendTestMorningNotification = async function (delaySeconds = 0) {
-    const permitted = await ensureNotificationPermissionInteractive();
-    if (!permitted) return;
-
-    const current = getMorningReminderConfig();
-    const title = document.getElementById('morningReminderTitle')?.value.trim() || current.title;
-    const body = document.getElementById('morningReminderBody')?.value.trim() || current.body;
-    const url = document.getElementById('morningReminderUrl')?.value || current.url || './index.html#milk';
-
-    if (delaySeconds > 0) {
-        const iconUrl = getNotificationAbsoluteIconUrl();
-        // İkonu tarayıcı önbelleğinde hazır tut (arka planda "F" harfine düşmesini önler)
-        fetch(iconUrl, { cache: 'force-cache' }).catch(() => {});
-
-        const reg = await getReadySwRegForNotification();
-        const worker = reg?.active || navigator.serviceWorker?.controller;
-        if (worker) {
-            worker.postMessage({
-                type: 'TEST_NOTIFICATION_DELAYED',
-                delayMs: delaySeconds * 1000,
-                title,
-                body,
-                url,
-                icon: iconUrl
-            });
-        } else {
-            setTimeout(() => {
-                dispatchMobileNotification({ title, body, url, tag: `farm-test-${Date.now()}` });
-            }, delaySeconds * 1000);
-        }
-
-        Swal.fire({
-            title: `⏱️ ${delaySeconds} Saniye İçinde Gelecek`,
-            text: 'Şimdi uygulamayı arka plana atıp bildirimin telefonunuzun üst çubuğuna düştüğünü test edebilirsiniz.',
-            icon: 'info',
-            timer: 2600,
-            showConfirmButton: false
-        });
-        return;
-    }
-
-    const ok = await dispatchMobileNotification({
-        title,
-        body,
-        url,
-        tag: `farm-test-${Date.now()}`
-    });
-
-    if (ok) {
-        Swal.fire({
-            title: 'Test Bildirimi Gönderildi! 🔔',
-            text: 'Bildirime dokunduğunuzda seçili ekran açılacaktır.',
-            icon: 'success',
-            timer: 1800,
-            showConfirmButton: false
-        });
-    } else {
-        Swal.fire({
-            title: 'Gönderilemedi',
-            text: 'Cihazınızda bildirim gösterilemedi. Tarayıcı bildirim iznini kontrol edin.',
-            icon: 'error',
-            confirmButtonText: 'Tamam'
-        });
-    }
 };
 
 window.resetTodayMorningReminderFlag = async function () {

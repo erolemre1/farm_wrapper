@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ciftlik-pro-v13';
+const CACHE_NAME = 'ciftlik-pro-v15';
 const APP_SHELL = [
   './',
   './index.html',
@@ -35,35 +35,8 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  if (!event.data) return;
-
-  if (event.data.type === 'SKIP_WAITING') {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
-    return;
-  }
-
-  // Arka planda / ekran kapalıyken test edebilmek için kısa gecikmeli bildirim
-  if (event.data.type === 'TEST_NOTIFICATION_DELAYED') {
-    const delayMs = Math.min(Math.max(Number(event.data.delayMs) || 5000, 1000), 30000);
-    const title = event.data.title || '🐄 Günaydın! Kayıt & Süt Hatırlatması';
-    const body = event.data.body || 'Bugünkü süt sağım ve hayvan kayıtlarını güncellemeyi unutmayın.';
-    const url = event.data.url || './index.html#milk';
-    const iconUrl = getNotificationIconUrl(event.data.icon);
-
-    const task = new Promise((resolve) => setTimeout(resolve, delayMs)).then(() =>
-      self.registration.showNotification(title, {
-        body,
-        icon: iconUrl,
-        tag: `farm-test-${Date.now()}`,
-        renotify: true,
-        vibrate: [200, 100, 200],
-        data: { url, type: 'test' }
-      })
-    );
-
-    if (typeof event.waitUntil === 'function') {
-      event.waitUntil(task);
-    }
   }
 });
 
