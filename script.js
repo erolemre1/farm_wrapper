@@ -5388,7 +5388,6 @@ function shouldShowNotificationPermissionModal() {
     const env = getMobileNotificationEnv();
     if (!env.isSecure || env.iosNeedsInstall || !env.supportsNotification) return false;
     if (Notification.permission !== 'default') return false;
-    if (getCookie('notifPromptModalDismissed')) return false;
     const installModal = document.getElementById('installModal');
     if (installModal && installModal.style.display === 'flex') return false;
     return true;
@@ -5408,17 +5407,14 @@ function scheduleNotificationPermissionModal(delayMs = 800) {
     }, delayMs);
 }
 
-window.closeNotificationPermissionModal = function (rememberDismiss = false) {
+window.closeNotificationPermissionModal = function () {
     const modal = document.getElementById('notificationPermissionModal');
     if (modal) modal.style.display = 'none';
-    if (rememberDismiss) {
-        setCookie('notifPromptModalDismissed', 'true', 1);
-    }
 };
 
 window.acceptNotificationPermissionModal = function () {
     // Modalı kapat ve kullanıcının doğrudan tıklamasıyla tarayıcı iznini senkron iste
-    closeNotificationPermissionModal(false);
+    closeNotificationPermissionModal();
 
     requestBrowserNotificationPermission().then(async (result) => {
         await syncNotificationPermissionState();
@@ -5449,7 +5445,6 @@ window.acceptNotificationPermissionModal = function () {
                 showConfirmButton: false
             });
         } else {
-            setCookie('notifPromptModalDismissed', 'true', 1);
             updateTopNotificationIndicator();
             if (currentView === 'notificationsView') {
                 renderNotificationsView();
