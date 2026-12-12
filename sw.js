@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ciftlik-pro-v8';
+const CACHE_NAME = 'ciftlik-pro-v9';
 const APP_SHELL = [
   './',
   './index.html',
@@ -11,6 +11,13 @@ const APP_SHELL = [
   'https://unpkg.com/html5-qrcode',
   'https://cdn.jsdelivr.net/npm/sweetalert2@11'
 ];
+
+function getNotificationIconUrl(overrideIcon) {
+  if (overrideIcon && /^https?:\/\//i.test(overrideIcon)) {
+    return overrideIcon;
+  }
+  return new URL('./cow.png', self.registration.scope).href;
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -41,12 +48,12 @@ self.addEventListener('message', (event) => {
     const title = event.data.title || '🐄 Günaydın! Kayıt & Süt Hatırlatması';
     const body = event.data.body || 'Bugünkü süt sağım ve hayvan kayıtlarını güncellemeyi unutmayın.';
     const url = event.data.url || './index.html#milk';
+    const iconUrl = getNotificationIconUrl(event.data.icon);
 
     const task = new Promise((resolve) => setTimeout(resolve, delayMs)).then(() =>
       self.registration.showNotification(title, {
         body,
-        icon: './cow.png',
-        badge: './cow.png',
+        icon: iconUrl,
         tag: `farm-test-${Date.now()}`,
         renotify: true,
         vibrate: [200, 100, 200],
@@ -64,18 +71,25 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
+    caches.match(event.request, { ignoreSearch: true }).then((cachedResponse) => {
       if (cachedResponse) {
         return cachedResponse;
       }
 
       return fetch(event.request)
         .then((networkResponse) => {
-          const copy = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          if (networkResponse && (networkResponse.ok || networkResponse.type === 'opaque')) {
+            const copy = networkResponse.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
           return networkResponse;
         })
-        .catch(() => caches.match('./index.html'));
+        .catch(() => {
+          if (event.request.mode === 'navigate') {
+            return caches.match('./index.html');
+          }
+          return new Response('', { status: 503, statusText: 'Offline' });
+        });
     })
   );
 });
@@ -187,8 +201,7 @@ self.addEventListener('periodicsync', (event) => {
       cfg.title || '🐄 Günaydın! Kayıt & Süt Hatırlatması',
       {
         body: cfg.body || 'Bugünkü süt sağım ve hayvan kayıtlarını güncellemeyi unutmayın.',
-        icon: './cow.png',
-        badge: './cow.png',
+        icon: getNotificationIconUrl(),
         tag: `farm-morning-${todayStr}`,
         renotify: true,
         vibrate: [200, 100, 200],

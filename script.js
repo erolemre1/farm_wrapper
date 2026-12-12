@@ -78,6 +78,8 @@ const DEFAULT_MORNING_REMINDER = {
 let morningReminderTimerId = null;
 let cachedPermissionsApiNotifState = null;
 let notificationPermissionWatcherBound = false;
+let notifAutoPromptTriggeredThisSession = false;
+let notifFirstTapListenerBound = false;
 
 function parseRouteFromHash() {
     const rawHash = window.location.hash.slice(1);
@@ -108,14 +110,14 @@ async function checkPassword() {
 
     if (hashHex === hashed_data) {
         sessionStorage.setItem("loggedIn", "true");
-        showApp();
+        showApp(true);
     } else {
         document.getElementById('passwordError').style.display = 'block';
         document.getElementById('appPassword').value = "";
     }
 }
 
-function showApp() {
+function showApp(fromLogin = false) {
     document.getElementById('loginScreen').style.display = 'none';
     document.getElementById('mainApp').style.display = 'block';
     document.getElementById('bottomNav').style.display = 'flex'; // Navigasyonu aç
@@ -129,6 +131,10 @@ function showApp() {
     switchView(initialView, false, animalId);
     if (db && !isDataLoaded && !isDataLoading) {
         loadData();
+    }
+    if (fromLogin) {
+        // Giriş Yap tıklamasıyla eşzamanlı olarak tarayıcının yerel bildirim izni penceresini aç
+        requestNotificationPermissionOnFirstOpen();
     }
     setTimeout(() => initMorningReminderSystem(), 0);
 }
@@ -5293,14 +5299,18 @@ async function syncPeriodicMorningRegistration(enabled) {
     return false;
 }
 
+function getNotificationAbsoluteIconUrl() {
+    return new URL('./cow.png', window.location.href).href;
+}
+
 async function dispatchMobileNotification({ title, body, url = './index.html#milk', tag = `farm-notif-${Date.now()}` }) {
     const env = getMobileNotificationEnv();
     if (!env.supportsNotification || env.permission !== 'granted') return false;
 
+    const iconUrl = getNotificationAbsoluteIconUrl();
     const options = {
         body,
-        icon: './cow.png',
-        badge: './cow.png',
+        icon: iconUrl,
         tag,
         renotify: true,
         vibrate: [200, 100, 200],
@@ -5376,6 +5386,58 @@ async function checkMorningReminderDue() {
     }
 }
 
+function requestNotificationPermissionOnFirstOpen() {
+    if (notifAutoPromptTriggeredThisSession) return;
+    const env = getMobileNotificationEnv();
+    if (!env.isSecure || env.iosNeedsInstall || !env.supportsNotification) return;
+    if (Notification.permission !== 'default') return;
+    if (getCookie('notifAutoPromptShown')) return;
+
+    notifAutoPromptTriggeredThisSession = true;
+
+    // Tarayıcının yerel bildirim izni penceresini (kamera izni gibi) doğrudan aç
+    requestBrowserNotificationPermission().then(async (result) => {
+        await syncNotificationPermissionState();
+        if (result === 'granted') {
+            const current = getMorningReminderConfig();
+            if (!current.enabled) {
+                const [h, m] = String(current.time || '08:00').split(':').map(Number);
+                const targetMinutes = (h || 8) * 60 + (m || 0);
+                const now = new Date();
+                const nowMinutes = now.getHours() * 60 + now.getMinutes();
+                const nextLastSentDate = nowMinutes >= targetMinutes ? getTodayDateString() : '';
+                await saveMorningReminderConfig({
+                    ...current,
+                    enabled: true,
+                    lastSentDate: nextLastSentDate
+                });
+                await syncPeriodicMorningRegistration(true);
+            }
+            updateTopNotificationIndicator();
+            if (currentView === 'notificationsView') {
+                renderNotificationsView();
+            }
+        } else {
+            // Kullanıcı kapattıysa veya reddettiyse 3 gün boyunca tekrar sorup Chrome'un otomatik engeline düşürme
+            setCookie('notifAutoPromptShown', 'true', 3);
+        }
+    });
+}
+
+function bindFirstTapNotificationPromptIfNeeded() {
+    if (notifFirstTapListenerBound || notifAutoPromptTriggeredThisSession) return;
+    const env = getMobileNotificationEnv();
+    if (!env.isSecure || env.iosNeedsInstall || !env.supportsNotification) return;
+    if (Notification.permission !== 'default') return;
+    if (getCookie('notifAutoPromptShown')) return;
+
+    notifFirstTapListenerBound = true;
+    const mainAppEl = document.getElementById('mainApp') || document;
+    mainAppEl.addEventListener('click', () => {
+        requestNotificationPermissionOnFirstOpen();
+    }, { once: true, capture: true });
+}
+
 function initMorningReminderSystem() {
     if (typeof navigator.clearAppBadge === 'function') {
         navigator.clearAppBadge().catch(() => {});
@@ -5383,6 +5445,7 @@ function initMorningReminderSystem() {
 
     syncNotificationPermissionState();
     checkMorningReminderDue();
+    bindFirstTapNotificationPromptIfNeeded();
 
     if (!morningReminderTimerId) {
         morningReminderTimerId = setInterval(() => {
@@ -5752,6 +5815,10 @@ window.sendTestMorningNotification = async function (delaySeconds = 0) {
     const url = document.getElementById('morningReminderUrl')?.value || current.url || './index.html#milk';
 
     if (delaySeconds > 0) {
+        const iconUrl = getNotificationAbsoluteIconUrl();
+        // İkonu tarayıcı önbelleğinde hazır tut (arka planda "F" harfine düşmesini önler)
+        fetch(iconUrl, { cache: 'force-cache' }).catch(() => {});
+
         const reg = await getReadySwRegForNotification();
         const worker = reg?.active || navigator.serviceWorker?.controller;
         if (worker) {
@@ -5760,7 +5827,8 @@ window.sendTestMorningNotification = async function (delaySeconds = 0) {
                 delayMs: delaySeconds * 1000,
                 title,
                 body,
-                url
+                url,
+                icon: iconUrl
             });
         } else {
             setTimeout(() => {
