@@ -1,7 +1,9 @@
 {
+  "id": "./",
   "name": "Çiftlik Veri Yönetimi",
   "short_name": "Çiftlik Veri",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#f4f4f9",
   "theme_color": "#0056b3",
@@ -9,7 +11,8 @@
     {
       "src": "./cow.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     }
   ]
 }

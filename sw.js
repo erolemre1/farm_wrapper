@@ -1,14 +1,15 @@
-const CACHE_NAME = 'ciftlik-pro-v5';
+const CACHE_NAME = 'ciftlik-pro-v6';
 const APP_SHELL = [
   './',
   './index.html',
   './style.css',
   './script.js',
   './manifest.json',
-    'https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js',
-    'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js',
-    'https://unpkg.com/html5-qrcode',
-    'https://cdn.jsdelivr.net/npm/sweetalert2@11'
+  './cow.png',
+  'https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js',
+  'https://unpkg.com/html5-qrcode',
+  'https://cdn.jsdelivr.net/npm/sweetalert2@11'
 ];
 
 self.addEventListener('install', (event) => {
@@ -27,8 +28,35 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  if (!event.data) return;
+
+  if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+    return;
+  }
+
+  // Arka planda / ekran kapalıyken test edebilmek için kısa gecikmeli bildirim
+  if (event.data.type === 'TEST_NOTIFICATION_DELAYED') {
+    const delayMs = Math.min(Math.max(Number(event.data.delayMs) || 5000, 1000), 30000);
+    const title = event.data.title || '🐄 Günaydın! Kayıt & Süt Hatırlatması';
+    const body = event.data.body || 'Bugünkü süt sağım ve hayvan kayıtlarını güncellemeyi unutmayın.';
+    const url = event.data.url || './index.html#milk';
+
+    const task = new Promise((resolve) => setTimeout(resolve, delayMs)).then(() =>
+      self.registration.showNotification(title, {
+        body,
+        icon: './cow.png',
+        badge: './cow.png',
+        tag: `farm-test-${Date.now()}`,
+        renotify: true,
+        vibrate: [200, 100, 200],
+        data: { url, type: 'test' }
+      })
+    );
+
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(task);
+    }
   }
 });
 
@@ -50,4 +78,128 @@ self.addEventListener('fetch', (event) => {
         .catch(() => caches.match('./index.html'));
     })
   );
+});
+
+/* --- BİLDİRİME TIKLANINCA UYGULAMAYI VE İLGİLİ EKRANI AÇ --- */
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+
+  const rawTarget = event.notification.data?.url || './index.html#milk';
+  const resolvedUrl = new URL(rawTarget, self.registration.scope);
+
+  event.waitUntil((async () => {
+    if (typeof self.registration.clearAppBadge === 'function') {
+      self.registration.clearAppBadge().catch(() => {});
+    }
+
+    const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windowClients) {
+      try {
+        const clientUrl = new URL(client.url);
+        if (clientUrl.origin === resolvedUrl.origin) {
+          await client.focus();
+          client.postMessage({
+            type: 'NOTIFICATION_NAVIGATE',
+            hash: resolvedUrl.hash || '#milk',
+            url: resolvedUrl.href
+          });
+          return;
+        }
+      } catch (_) {}
+    }
+
+    if (self.clients.openWindow) {
+      await self.clients.openWindow(resolvedUrl.href);
+    }
+  })());
+});
+
+/* --- INDEXEDDB YARDIMCILARI (SABAH HATIRLATMA AYARI) --- */
+function openFarmSettingsDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('CiftlikPro', 2);
+    req.onupgradeneeded = (e) => {
+      const database = e.target.result;
+      if (!database.objectStoreNames.contains('kayitlar')) {
+        database.createObjectStore('kayitlar', { keyPath: 'id', autoIncrement: true });
+      }
+      if (!database.objectStoreNames.contains('finans')) {
+        database.createObjectStore('finans', { keyPath: 'id', autoIncrement: true });
+      }
+      if (!database.objectStoreNames.contains('ayarlar')) {
+        database.createObjectStore('ayarlar', { keyPath: 'key' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function readFarmSetting(key) {
+  const database = await openFarmSettingsDb();
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction('ayarlar', 'readonly');
+      const req = tx.objectStore('ayarlar').get(key);
+      req.onsuccess = () => resolve(req.result ? req.result.value : null);
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => database.close();
+    } catch (_) {
+      database.close();
+      resolve(null);
+    }
+  });
+}
+
+async function writeFarmSetting(key, value) {
+  const database = await openFarmSettingsDb();
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction('ayarlar', 'readwrite');
+      tx.objectStore('ayarlar').put({ key, value });
+      tx.oncomplete = () => { database.close(); resolve(true); };
+      tx.onerror = () => { database.close(); resolve(false); };
+    } catch (_) {
+      database.close();
+      resolve(false);
+    }
+  });
+}
+
+/* --- ANDROID ARKA PLAN PERİYODİK SABAH HATIRLATMASI --- */
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag !== 'farm-morning-reminder') return;
+
+  event.waitUntil((async () => {
+    const cfg = await readFarmSetting('morningReminder');
+    if (!cfg || !cfg.enabled) return;
+
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    if (cfg.lastSentDate === todayStr) return;
+
+    const [h, m] = String(cfg.time || '08:00').split(':').map(Number);
+    const targetMinutes = (h || 8) * 60 + (m || 0);
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    if (nowMinutes < targetMinutes) return;
+
+    await self.registration.showNotification(
+      cfg.title || '🐄 Günaydın! Kayıt & Süt Hatırlatması',
+      {
+        body: cfg.body || 'Bugünkü süt sağım ve hayvan kayıtlarını güncellemeyi unutmayın.',
+        icon: './cow.png',
+        badge: './cow.png',
+        tag: `farm-morning-${todayStr}`,
+        renotify: true,
+        vibrate: [200, 100, 200],
+        data: { url: cfg.url || './index.html#milk', type: 'morning' }
+      }
+    );
+
+    if (typeof self.registration.setAppBadge === 'function') {
+      self.registration.setAppBadge(1).catch(() => {});
+    }
+
+    await writeFarmSetting('morningReminder', { ...cfg, lastSentDate: todayStr });
+  })());
 });

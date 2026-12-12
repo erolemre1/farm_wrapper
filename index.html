@@ -29,6 +29,9 @@
     </div>
 
     <div class="theme-toggle-bar">
+        <button type="button" id="topNotifBtn" class="theme-toggle-btn" style="display: none;" onclick="switchView('notificationsView')" aria-label="Sabah Hatırlatıcısı">
+            <span id="topNotifDot" class="notif-status-dot"></span>🔔 Hatırlatıcı
+        </button>
         <button type="button" id="themeToggleBtn" class="theme-toggle-btn" onclick="toggleDarkMode()" aria-label="Tema değiştir">🌙 Gece Modu</button>
     </div>
 
@@ -82,6 +85,11 @@
                     <div class="dash-icon">🔄</div>
                     <h3>Aktarım & Yedek</h3>
                     <p>Karekod ve dosya işlemleri</p>
+                </div>
+                <div class="dash-card" onclick="switchView('notificationsView')">
+                    <div class="dash-icon">🔔</div>
+                    <h3>Sabah Hatırlatıcısı</h3>
+                    <p>Her sabah süt ve kayıt güncelleme bildirimi</p>
                 </div>
             </div>
         </div>
@@ -285,6 +293,14 @@
                 <button type="button" class="btn-secondary detail-back-btn" onclick="switchView('homeView')">← Ana Sayfaya Dön</button>
             </div>
             <div id="financeContainer"></div>
+        </div>
+
+        <!-- 3.10. BÖLÜM: SABAH HATIRLATICISI -->
+        <div id="notificationsView" class="view-section">
+            <div class="detail-top-bar">
+                <button type="button" class="btn-secondary detail-back-btn" onclick="switchView('homeView')">← Ana Sayfaya Dön</button>
+            </div>
+            <div id="notificationsContainer"></div>
         </div>
 
         <!-- 4. BÖLÜM: AKTARIM VE YEDEKLEME -->

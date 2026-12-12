@@ -8,7 +8,8 @@ const viewRoutes = {
     milkView: 'milk',
     bulkHealthView: 'bulk-health',
     financeView: 'finance',
-    syncView: 'sync'
+    syncView: 'sync',
+    notificationsView: 'notifications'
 };
 
 const routeViews = Object.fromEntries(
@@ -65,6 +66,17 @@ let isDataLoading = false;
 let isListDirty = true;
 let imageObserver = null;
 
+const DEFAULT_MORNING_REMINDER = {
+    enabled: false,
+    time: '08:00',
+    title: '🐄 Günaydın! Kayıt & Süt Hatırlatması',
+    body: 'Bugünkü süt sağım ve hayvan kayıtlarını güncellemeyi unutmayın.',
+    url: './index.html#milk',
+    lastSentDate: ''
+};
+
+let morningReminderTimerId = null;
+
 function parseRouteFromHash() {
     const rawHash = window.location.hash.slice(1);
     if (rawHash.startsWith(`${viewRoutes.detailView}/`)) {
@@ -105,6 +117,8 @@ function showApp() {
     document.getElementById('loginScreen').style.display = 'none';
     document.getElementById('mainApp').style.display = 'block';
     document.getElementById('bottomNav').style.display = 'flex'; // Navigasyonu aç
+    const topNotifBtn = document.getElementById('topNotifBtn');
+    if (topNotifBtn) topNotifBtn.style.display = 'inline-flex';
     const { viewId: initialView, animalId } = parseRouteFromHash();
     const initialRoute = initialView === 'detailView' && animalId
         ? `${viewRoutes.detailView}/${animalId}`
@@ -114,6 +128,7 @@ function showApp() {
     if (db && !isDataLoaded && !isDataLoading) {
         loadData();
     }
+    setTimeout(() => initMorningReminderSystem(), 0);
 }
 
 function handleEnter(e) {
@@ -235,6 +250,8 @@ function switchView(viewId, updateHistory = true, animalId = null) {
         } else {
             renderFinanceView();
         }
+    } else if (viewId === 'notificationsView') {
+        renderNotificationsView();
     }
 }
 
@@ -1047,7 +1064,11 @@ function loadData() {
             renderBulkHealthView();
         } else if (currentView === 'financeView') {
             renderFinanceView();
+        } else if (currentView === 'notificationsView') {
+            renderNotificationsView();
         }
+        updateTopNotificationIndicator();
+        checkMorningReminderDue();
     };
     tx.onerror = () => {
         isDataLoading = false;
@@ -4895,6 +4916,19 @@ if ('serviceWorker' in navigator) {
                 window.location.reload(); 
             }
         });
+
+        navigator.serviceWorker.addEventListener('message', (event) => {
+            if (event.data && event.data.type === 'NOTIFICATION_NAVIGATE') {
+                const targetHash = event.data.hash || '#milk';
+                if (window.location.hash !== targetHash) {
+                    window.location.hash = targetHash;
+                }
+                if (sessionStorage.getItem("loggedIn") === "true") {
+                    const parsed = parseRouteFromHash();
+                    switchView(parsed.viewId, false, parsed.animalId);
+                }
+            }
+        });
     });
 }
 
@@ -5098,3 +5132,544 @@ document.addEventListener('touchmove', (e) => {
         e.preventDefault();
     }, { passive: false });
 });
+
+/* ============================================================================
+   SABAH HATIRLATICISI (MOBİL BİLDİRİM + TEST BUTONLARI)
+   ============================================================================ */
+
+const REMINDER_TARGET_VIEWS = [
+    { url: './index.html#milk', label: '🥛 Süt & Sağım Girişi' },
+    { url: './index.html#home', label: '🏠 Ana Sayfa (Özet Panel)' },
+    { url: './index.html#animals', label: '📋 Hayvan Listesi (Sürü)' },
+    { url: './index.html#add-animal', label: '➕ Yeni Hayvan Ekle' }
+];
+
+function getMorningReminderConfig() {
+    if (farmSettings.morningReminder && typeof farmSettings.morningReminder === 'object') {
+        return { ...DEFAULT_MORNING_REMINDER, ...farmSettings.morningReminder };
+    }
+    try {
+        const raw = localStorage.getItem('farmMorningReminder');
+        if (raw) {
+            return { ...DEFAULT_MORNING_REMINDER, ...JSON.parse(raw) };
+        }
+    } catch (_) {}
+    return { ...DEFAULT_MORNING_REMINDER };
+}
+
+function saveMorningReminderConfig(nextCfg) {
+    const merged = { ...DEFAULT_MORNING_REMINDER, ...nextCfg };
+    farmSettings.morningReminder = merged;
+    try {
+        localStorage.setItem('farmMorningReminder', JSON.stringify(merged));
+    } catch (_) {}
+
+    if (!db || !db.objectStoreNames.contains('ayarlar')) {
+        return Promise.resolve(false);
+    }
+
+    return new Promise((resolve) => {
+        try {
+            const tx = db.transaction('ayarlar', 'readwrite');
+            tx.objectStore('ayarlar').put({ key: 'morningReminder', value: merged });
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+        } catch (_) {
+            resolve(false);
+        }
+    });
+}
+
+function getMobileNotificationEnv() {
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/i.test(ua);
+    const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+    const isSecure = Boolean(window.isSecureContext);
+    const supportsNotification = 'Notification' in window;
+    const supportsSW = 'serviceWorker' in navigator;
+    const permission = supportsNotification ? Notification.permission : 'unsupported';
+
+    return {
+        isIOS,
+        isAndroid,
+        isStandalone,
+        isSecure,
+        supportsNotification,
+        supportsSW,
+        permission,
+        iosNeedsInstall: isIOS && !isStandalone
+    };
+}
+
+async function getReadySwRegForNotification() {
+    if (!('serviceWorker' in navigator)) return null;
+    try {
+        const existing = await navigator.serviceWorker.getRegistration();
+        if (!existing) {
+            await navigator.serviceWorker.register('./sw.js');
+        }
+        return await navigator.serviceWorker.ready;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function syncPeriodicMorningRegistration(enabled) {
+    const reg = await getReadySwRegForNotification();
+    if (!reg || !('periodicSync' in reg)) return false;
+
+    try {
+        if (!enabled) {
+            await reg.periodicSync.unregister('farm-morning-reminder').catch(() => {});
+            return false;
+        }
+        const status = await navigator.permissions.query({ name: 'periodic-background-sync' });
+        if (status.state === 'granted') {
+            await reg.periodicSync.register('farm-morning-reminder', {
+                minInterval: 12 * 60 * 60 * 1000
+            });
+            return true;
+        }
+    } catch (_) {}
+    return false;
+}
+
+async function dispatchMobileNotification({ title, body, url = './index.html#milk', tag = `farm-notif-${Date.now()}` }) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+
+    const options = {
+        body,
+        icon: './cow.png',
+        badge: './cow.png',
+        tag,
+        renotify: true,
+        vibrate: [200, 100, 200],
+        data: { url }
+    };
+
+    const reg = await getReadySwRegForNotification();
+    if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, options);
+        return true;
+    }
+
+    try {
+        const notif = new Notification(title, options);
+        notif.onclick = () => {
+            window.focus();
+            const hashIdx = String(url).indexOf('#');
+            if (hashIdx !== -1) {
+                window.location.hash = url.slice(hashIdx);
+            }
+            notif.close();
+        };
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+function updateTopNotificationIndicator() {
+    const dot = document.getElementById('topNotifDot');
+    if (!dot) return;
+    const env = getMobileNotificationEnv();
+    const cfg = getMorningReminderConfig();
+    dot.classList.remove('active', 'denied');
+
+    if (env.permission === 'denied') {
+        dot.classList.add('denied');
+    } else if (env.permission === 'granted' && cfg.enabled) {
+        dot.classList.add('active');
+    }
+}
+
+async function checkMorningReminderDue() {
+    const env = getMobileNotificationEnv();
+    if (!env.supportsNotification || env.permission !== 'granted') return;
+
+    const cfg = getMorningReminderConfig();
+    if (!cfg.enabled) return;
+
+    const today = getTodayDateString();
+    if (cfg.lastSentDate === today) return;
+
+    const [h, m] = String(cfg.time || '08:00').split(':').map(Number);
+    const targetMinutes = (h || 8) * 60 + (m || 0);
+    const now = new Date();
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    if (nowMinutes < targetMinutes) return;
+
+    const shown = await dispatchMobileNotification({
+        title: cfg.title || DEFAULT_MORNING_REMINDER.title,
+        body: cfg.body || DEFAULT_MORNING_REMINDER.body,
+        url: cfg.url || './index.html#milk',
+        tag: `farm-morning-${today}`
+    });
+
+    if (shown) {
+        await saveMorningReminderConfig({ ...cfg, lastSentDate: today });
+        if (currentView === 'notificationsView') {
+            renderNotificationsView();
+        }
+    }
+}
+
+function initMorningReminderSystem() {
+    if (typeof navigator.clearAppBadge === 'function') {
+        navigator.clearAppBadge().catch(() => {});
+    }
+
+    updateTopNotificationIndicator();
+    checkMorningReminderDue();
+
+    if (!morningReminderTimerId) {
+        morningReminderTimerId = setInterval(() => {
+            checkMorningReminderDue();
+        }, 30 * 1000);
+    }
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+        if (typeof navigator.clearAppBadge === 'function') {
+            navigator.clearAppBadge().catch(() => {});
+        }
+        checkMorningReminderDue();
+    }
+});
+
+function renderNotificationsView() {
+    const container = document.getElementById('notificationsContainer');
+    if (!container) return;
+
+    const env = getMobileNotificationEnv();
+    const cfg = getMorningReminderConfig();
+    const isActive = env.permission === 'granted' && cfg.enabled;
+    const today = getTodayDateString();
+    const sentToday = cfg.lastSentDate === today;
+
+    let statusBadgeHtml = '<span class="notif-badge notif-badge-off">⚪ Kapalı</span>';
+    if (env.permission === 'denied') {
+        statusBadgeHtml = '<span class="notif-badge notif-badge-error">🔴 İzin Engelli</span>';
+    } else if (isActive) {
+        statusBadgeHtml = `<span class="notif-badge notif-badge-active">🟢 Açık · Her sabah ${escapeHtml(cfg.time || '08:00')}</span>`;
+    }
+
+    let guidanceHtml = '';
+    if (!env.isSecure) {
+        guidanceHtml = `
+            <div class="notif-banner notif-banner-danger">
+                🔒 <strong>HTTPS Gerekli:</strong> Mobil bildirimler yalnızca <strong>HTTPS</strong> veya <code>localhost</code> üzerinden çalışır.
+            </div>
+        `;
+    } else if (env.iosNeedsInstall) {
+        guidanceHtml = `
+            <div class="notif-banner notif-banner-warning">
+                📱 <strong>iPhone / iPad için:</strong> Bildirim alabilmek için önce Safari alt menüsünden <strong>Paylaş (⍐) → Ana Ekrana Ekle</strong> ile uygulamayı ana ekrana ekleyin ve ana ekrandaki ikondan açın.
+            </div>
+        `;
+    } else if (env.permission === 'denied') {
+        guidanceHtml = `
+            <div class="notif-banner notif-banner-danger">
+                🚫 <strong>Bildirim İzni Engellenmiş:</strong> Tarayıcınızın site ayarlarından bu uygulama için bildirimlere izin verip sayfayı yenileyin.
+            </div>
+        `;
+    }
+
+    const canEnable = env.isSecure && !env.iosNeedsInstall && env.supportsNotification && env.permission !== 'denied';
+    const targetOptionsHtml = REMINDER_TARGET_VIEWS.map(item =>
+        `<option value="${item.url}" ${(cfg.url || './index.html#milk') === item.url ? 'selected' : ''}>${item.label}</option>`
+    ).join('');
+
+    const [targetH, targetM] = String(cfg.time || '08:00').split(':').map(Number);
+    const targetMinutes = (targetH || 8) * 60 + (targetM || 0);
+    const nowDate = new Date();
+    const nowMinutes = nowDate.getHours() * 60 + nowDate.getMinutes();
+    const nextDayLabel = (sentToday || nowMinutes >= targetMinutes) ? 'Yarın' : 'Bugün';
+
+    container.innerHTML = `
+        <div class="card">
+            <div class="notif-header-row">
+                <h2>🔔 Sabah Hatırlatıcısı</h2>
+                ${statusBadgeHtml}
+            </div>
+            <p style="font-size: 0.9rem; color: #666; margin-top: 0;">
+                Her sabah belirlediğiniz saatte bugünkü <strong>süt sağım</strong> ve <strong>hayvan kayıtlarını</strong> güncellemeniz için cihazınıza hatırlatma bildirimi gönderir.
+            </p>
+            ${guidanceHtml}
+
+            <div class="notif-action-row" style="margin-top: 0.5rem;">
+                ${!isActive
+                    ? `<button type="button" class="btn-success" onclick="enableMorningReminder()" ${!canEnable ? 'disabled style="opacity:0.55; cursor:not-allowed;"' : ''}>🔔 Sabah Hatırlatıcısını Aç</button>`
+                    : `<button type="button" class="btn-danger" onclick="disableMorningReminder()">🔕 Hatırlatıcıyı Kapat</button>`
+                }
+            </div>
+
+            <div class="notif-subsection">
+                <h3>⏰ Hatırlatma Ayarları</h3>
+                <form onsubmit="saveMorningReminderForm(event)">
+                    <div class="health-form-grid">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label for="morningReminderTime">Sabah Hatırlatma Saati</label>
+                            <input type="time" id="morningReminderTime" value="${escapeHtml(cfg.time || '08:00')}" required>
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label for="morningReminderUrl">Bildirime Tıklanınca Açılacak Ekran</label>
+                            <select id="morningReminderUrl">${targetOptionsHtml}</select>
+                        </div>
+                        <div class="form-group full-span" style="margin-bottom: 0;">
+                            <label for="morningReminderTitle">Bildirim Başlığı</label>
+                            <input type="text" id="morningReminderTitle" value="${escapeHtml(cfg.title)}" maxlength="120" required>
+                        </div>
+                        <div class="form-group full-span" style="margin-bottom: 0;">
+                            <label for="morningReminderBody">Bildirim Mesajı</label>
+                            <textarea id="morningReminderBody" class="notif-textarea" maxlength="260" required>${escapeHtml(cfg.body)}</textarea>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn-primary" style="margin-top: 0.85rem;">💾 Ayarları Kaydet</button>
+                </form>
+            </div>
+
+            <div class="notif-subsection">
+                <h3>🧪 Bildirimi Test Et</h3>
+                <p style="font-size: 0.85rem; color: #666; margin-top: 0;">
+                    Cihazınızda bildirimin nasıl göründüğünü ve tıklandığında ilgili sayfayı açtığını hemen test edebilirsiniz.
+                </p>
+                <div class="notif-action-row">
+                    <button type="button" class="btn-info" onclick="sendTestMorningNotification(0)" ${!canEnable ? 'disabled style="opacity:0.55; cursor:not-allowed;"' : ''}>🔔 Hemen Test Bildirimi Gönder</button>
+                    <button type="button" class="btn-warning" onclick="sendTestMorningNotification(5)" ${!canEnable ? 'disabled style="opacity:0.55; cursor:not-allowed;"' : ''}>⏱️ 5 Saniye Sonra Test Et</button>
+                </div>
+            </div>
+
+            <div class="notif-meta-strip">
+                <span>
+                    ${isActive
+                        ? (sentToday
+                            ? `✅ Bugünkü hatırlatma tamamlandı · Sıradaki: <strong>Yarın ${escapeHtml(cfg.time || '08:00')}</strong>`
+                            : `🗓️ Sıradaki hatırlatma: <strong>${nextDayLabel} ${escapeHtml(cfg.time || '08:00')}</strong>`)
+                        : 'ℹ️ Hatırlatıcı şu an kapalı.'}
+                </span>
+                ${isActive && sentToday
+                    ? '<button type="button" class="btn-secondary" style="margin: 0; padding: 0.3rem 0.65rem; font-size: 0.78rem;" onclick="resetTodayMorningReminderFlag()">Sıfırla</button>'
+                    : ''}
+            </div>
+
+            <p class="notif-footnote">
+                💡 <strong>İpucu:</strong> "5 Saniye Sonra Test Et" butonuna basıp hemen telefonunuzun ana ekranına geçerek bildirimin bildirim çubuğuna düştüğünü görebilirsiniz. Uygulama tamamen kapalıyken tüm cihazlara kesin push gönderimi sonraki aşamada sunucu desteğiyle eklenebilir.
+            </p>
+        </div>
+    `;
+}
+
+async function ensureNotificationPermissionInteractive() {
+    const env = getMobileNotificationEnv();
+    if (!env.isSecure) {
+        Swal.fire({ title: 'HTTPS Gerekli', text: 'Bildirimler yalnızca HTTPS veya localhost üzerinden çalışır.', icon: 'warning', confirmButtonText: 'Tamam' });
+        return false;
+    }
+    if (env.iosNeedsInstall) {
+        Swal.fire({
+            title: 'Ana Ekrana Ekleyin',
+            html: 'iPhone/iPad cihazlarda bildirim alabilmek için Safari alt menüsünden <b>Paylaş (⍐) → Ana Ekrana Ekle</b> seçeneğini kullanıp uygulamayı ana ekrandan açın.',
+            icon: 'info',
+            confirmButtonText: 'Anladım'
+        });
+        return false;
+    }
+    if (!env.supportsNotification) {
+        Swal.fire({ title: 'Desteklenmiyor', text: 'Bu tarayıcı bildirim özelliğini desteklemiyor.', icon: 'error', confirmButtonText: 'Tamam' });
+        return false;
+    }
+    if (Notification.permission === 'granted') {
+        return true;
+    }
+    if (Notification.permission === 'denied') {
+        Swal.fire({
+            title: 'Bildirim İzni Engelli',
+            text: 'Tarayıcınızın site ayarlarından bildirim iznini açıp sayfayı yenileyin.',
+            icon: 'warning',
+            confirmButtonText: 'Tamam'
+        });
+        return false;
+    }
+
+    const result = await Notification.requestPermission();
+    updateTopNotificationIndicator();
+    if (result !== 'granted') {
+        renderNotificationsView();
+        Swal.fire({
+            title: 'İzin Verilmedi',
+            text: 'Hatırlatma bildirimi gönderebilmek için bildirim iznine onay vermeniz gerekiyor.',
+            icon: 'warning',
+            confirmButtonText: 'Tamam'
+        });
+        return false;
+    }
+    return true;
+}
+
+window.enableMorningReminder = async function () {
+    const permitted = await ensureNotificationPermissionInteractive();
+    if (!permitted) return;
+
+    const current = getMorningReminderConfig();
+    const time = document.getElementById('morningReminderTime')?.value || current.time || '08:00';
+    const url = document.getElementById('morningReminderUrl')?.value || current.url || './index.html#milk';
+    const title = document.getElementById('morningReminderTitle')?.value.trim() || current.title;
+    const body = document.getElementById('morningReminderBody')?.value.trim() || current.body;
+
+    const [h, m] = String(time).split(':').map(Number);
+    const targetMinutes = (h || 8) * 60 + (m || 0);
+    const now = new Date();
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const today = getTodayDateString();
+    // Seçili saat bugün zaten geçtiyse açar açmaz bildirim patlatma, yarın sabah başlasın
+    const nextLastSentDate = nowMinutes >= targetMinutes ? today : '';
+
+    await saveMorningReminderConfig({
+        ...current,
+        enabled: true,
+        time,
+        url,
+        title,
+        body,
+        lastSentDate: nextLastSentDate
+    });
+
+    await syncPeriodicMorningRegistration(true);
+    initMorningReminderSystem();
+    renderNotificationsView();
+
+    Swal.fire({
+        title: 'Hatırlatıcı Açıldı! 🔔',
+        text: nowMinutes >= targetMinutes
+            ? `Hatırlatıcı aktif! Bugün ${time} geçtiği için ilk otomatik hatırlatma yarın ${time}'da gelecek. Aşağıdaki test butonlarıyla hemen deneyebilirsiniz.`
+            : `Her sabah saat ${time} için kayıt ve süt güncelleme hatırlatıcısı aktif edildi.`,
+        icon: 'success',
+        confirmButtonText: 'Tamam',
+        confirmButtonColor: '#28a745'
+    });
+};
+
+window.disableMorningReminder = async function () {
+    const current = getMorningReminderConfig();
+    await saveMorningReminderConfig({ ...current, enabled: false });
+    await syncPeriodicMorningRegistration(false);
+    updateTopNotificationIndicator();
+    renderNotificationsView();
+
+    Swal.fire({
+        title: 'Kapatıldı',
+        text: 'Sabah hatırlatıcısı devre dışı bırakıldı.',
+        icon: 'info',
+        timer: 1500,
+        showConfirmButton: false
+    });
+};
+
+window.saveMorningReminderForm = async function (event) {
+    event.preventDefault();
+    const current = getMorningReminderConfig();
+    const time = document.getElementById('morningReminderTime')?.value || '08:00';
+    const url = document.getElementById('morningReminderUrl')?.value || './index.html#milk';
+    const title = document.getElementById('morningReminderTitle')?.value.trim() || DEFAULT_MORNING_REMINDER.title;
+    const body = document.getElementById('morningReminderBody')?.value.trim() || DEFAULT_MORNING_REMINDER.body;
+
+    const [h, m] = String(time).split(':').map(Number);
+    const targetMinutes = (h || 8) * 60 + (m || 0);
+    const now = new Date();
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const nextLastSentDate = nowMinutes < targetMinutes ? '' : current.lastSentDate;
+
+    await saveMorningReminderConfig({
+        ...current,
+        time,
+        url,
+        title,
+        body,
+        lastSentDate: nextLastSentDate
+    });
+
+    if (current.enabled) {
+        await syncPeriodicMorningRegistration(true);
+    }
+
+    updateTopNotificationIndicator();
+    renderNotificationsView();
+
+    Swal.fire({
+        title: 'Kaydedildi!',
+        text: `Sabah hatırlatma saati ${time} olarak güncellendi.`,
+        icon: 'success',
+        timer: 1600,
+        showConfirmButton: false
+    });
+};
+
+window.sendTestMorningNotification = async function (delaySeconds = 0) {
+    const permitted = await ensureNotificationPermissionInteractive();
+    if (!permitted) return;
+
+    const current = getMorningReminderConfig();
+    const title = document.getElementById('morningReminderTitle')?.value.trim() || current.title;
+    const body = document.getElementById('morningReminderBody')?.value.trim() || current.body;
+    const url = document.getElementById('morningReminderUrl')?.value || current.url || './index.html#milk';
+
+    if (delaySeconds > 0) {
+        const reg = await getReadySwRegForNotification();
+        const worker = reg?.active || navigator.serviceWorker?.controller;
+        if (worker) {
+            worker.postMessage({
+                type: 'TEST_NOTIFICATION_DELAYED',
+                delayMs: delaySeconds * 1000,
+                title,
+                body,
+                url
+            });
+        } else {
+            setTimeout(() => {
+                dispatchMobileNotification({ title, body, url, tag: `farm-test-${Date.now()}` });
+            }, delaySeconds * 1000);
+        }
+
+        Swal.fire({
+            title: `⏱️ ${delaySeconds} Saniye İçinde Gelecek`,
+            text: 'Şimdi uygulamayı arka plana atıp bildirimin telefonunuzun üst çubuğuna düştüğünü test edebilirsiniz.',
+            icon: 'info',
+            timer: 2600,
+            showConfirmButton: false
+        });
+        return;
+    }
+
+    const ok = await dispatchMobileNotification({
+        title,
+        body,
+        url,
+        tag: `farm-test-${Date.now()}`
+    });
+
+    if (ok) {
+        Swal.fire({
+            title: 'Test Bildirimi Gönderildi! 🔔',
+            text: 'Bildirime dokunduğunuzda seçili ekran açılacaktır.',
+            icon: 'success',
+            timer: 1800,
+            showConfirmButton: false
+        });
+    } else {
+        Swal.fire({
+            title: 'Gönderilemedi',
+            text: 'Cihazınızda bildirim gösterilemedi. Tarayıcı bildirim iznini kontrol edin.',
+            icon: 'error',
+            confirmButtonText: 'Tamam'
+        });
+    }
+};
+
+window.resetTodayMorningReminderFlag = async function () {
+    const current = getMorningReminderConfig();
+    await saveMorningReminderConfig({ ...current, lastSentDate: '' });
+    renderNotificationsView();
+};
