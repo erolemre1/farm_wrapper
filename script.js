@@ -76,6 +76,8 @@ const DEFAULT_MORNING_REMINDER = {
 };
 
 let morningReminderTimerId = null;
+let cachedPermissionsApiNotifState = null;
+let notificationPermissionWatcherBound = false;
 
 function parseRouteFromHash() {
     const rawHash = window.location.hash.slice(1);
@@ -252,6 +254,7 @@ function switchView(viewId, updateHistory = true, animalId = null) {
         }
     } else if (viewId === 'notificationsView') {
         renderNotificationsView();
+        syncNotificationPermissionState();
     }
 }
 
@@ -5185,21 +5188,76 @@ function getMobileNotificationEnv() {
     const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const isAndroid = /Android/i.test(ua);
     const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
-    const isSecure = Boolean(window.isSecureContext);
+    const isFileProtocol = window.location.protocol === 'file:';
+    const isSecure = Boolean(window.isSecureContext) && !isFileProtocol;
     const supportsNotification = 'Notification' in window;
     const supportsSW = 'serviceWorker' in navigator;
-    const permission = supportsNotification ? Notification.permission : 'unsupported';
+
+    const rawNotifPerm = supportsNotification ? Notification.permission : 'unsupported';
+    let permission = rawNotifPerm;
+    if (cachedPermissionsApiNotifState === 'granted') {
+        permission = 'granted';
+    } else if (rawNotifPerm === 'denied' && cachedPermissionsApiNotifState === 'prompt') {
+        permission = 'default';
+    }
 
     return {
         isIOS,
         isAndroid,
         isStandalone,
+        isFileProtocol,
         isSecure,
         supportsNotification,
         supportsSW,
+        rawNotifPerm,
         permission,
         iosNeedsInstall: isIOS && !isStandalone
     };
+}
+
+function requestBrowserNotificationPermission() {
+    if (!('Notification' in window)) return Promise.resolve('unsupported');
+    try {
+        const res = Notification.requestPermission();
+        if (res && typeof res.then === 'function') {
+            return res.catch(() => Notification.permission || 'denied');
+        }
+        return Promise.resolve(res || Notification.permission);
+    } catch (_) {
+        return new Promise((resolve) => {
+            try {
+                Notification.requestPermission((perm) => resolve(perm || Notification.permission));
+            } catch (__) {
+                resolve(Notification.permission || 'denied');
+            }
+        });
+    }
+}
+
+async function syncNotificationPermissionState() {
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+        try {
+            const status = await navigator.permissions.query({ name: 'notifications' });
+            cachedPermissionsApiNotifState = status.state;
+            if (!notificationPermissionWatcherBound) {
+                notificationPermissionWatcherBound = true;
+                status.onchange = () => {
+                    cachedPermissionsApiNotifState = status.state;
+                    updateTopNotificationIndicator();
+                    if (currentView === 'notificationsView') {
+                        renderNotificationsView();
+                    }
+                    if (status.state === 'granted') {
+                        checkMorningReminderDue();
+                    }
+                };
+            }
+        } catch (_) {}
+    }
+    updateTopNotificationIndicator();
+    if (currentView === 'notificationsView') {
+        renderNotificationsView();
+    }
 }
 
 async function getReadySwRegForNotification() {
@@ -5236,7 +5294,8 @@ async function syncPeriodicMorningRegistration(enabled) {
 }
 
 async function dispatchMobileNotification({ title, body, url = './index.html#milk', tag = `farm-notif-${Date.now()}` }) {
-    if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+    const env = getMobileNotificationEnv();
+    if (!env.supportsNotification || env.permission !== 'granted') return false;
 
     const options = {
         body,
@@ -5250,8 +5309,10 @@ async function dispatchMobileNotification({ title, body, url = './index.html#mil
 
     const reg = await getReadySwRegForNotification();
     if (reg && typeof reg.showNotification === 'function') {
-        await reg.showNotification(title, options);
-        return true;
+        try {
+            await reg.showNotification(title, options);
+            return true;
+        } catch (_) {}
     }
 
     try {
@@ -5320,7 +5381,7 @@ function initMorningReminderSystem() {
         navigator.clearAppBadge().catch(() => {});
     }
 
-    updateTopNotificationIndicator();
+    syncNotificationPermissionState();
     checkMorningReminderDue();
 
     if (!morningReminderTimerId) {
@@ -5335,8 +5396,13 @@ document.addEventListener('visibilitychange', () => {
         if (typeof navigator.clearAppBadge === 'function') {
             navigator.clearAppBadge().catch(() => {});
         }
+        syncNotificationPermissionState();
         checkMorningReminderDue();
     }
+});
+
+window.addEventListener('focus', () => {
+    syncNotificationPermissionState();
 });
 
 function renderNotificationsView() {
@@ -5350,17 +5416,25 @@ function renderNotificationsView() {
     const sentToday = cfg.lastSentDate === today;
 
     let statusBadgeHtml = '<span class="notif-badge notif-badge-off">⚪ Kapalı</span>';
-    if (env.permission === 'denied') {
-        statusBadgeHtml = '<span class="notif-badge notif-badge-error">🔴 İzin Engelli</span>';
+    if (env.isFileProtocol) {
+        statusBadgeHtml = '<span class="notif-badge notif-badge-error">⚠️ Yerel Dosya (file://)</span>';
+    } else if (env.permission === 'denied') {
+        statusBadgeHtml = '<span class="notif-badge notif-badge-error">🔴 Tarayıcı İzni Kapalı</span>';
     } else if (isActive) {
         statusBadgeHtml = `<span class="notif-badge notif-badge-active">🟢 Açık · Her sabah ${escapeHtml(cfg.time || '08:00')}</span>`;
     }
 
     let guidanceHtml = '';
-    if (!env.isSecure) {
+    if (env.isFileProtocol) {
         guidanceHtml = `
             <div class="notif-banner notif-banner-danger">
-                🔒 <strong>HTTPS Gerekli:</strong> Mobil bildirimler yalnızca <strong>HTTPS</strong> veya <code>localhost</code> üzerinden çalışır.
+                📁 <strong>Doğrudan Dosyadan (<code>file://</code>) Açılmış:</strong> Tarayıcılar güvenlik gereği bilgisayardan çift tıklanarak açılan <code>file://</code> dosyalarında bildirim iznini her zaman engelli sayar. Test için uygulamayı <strong>GitHub Pages (HTTPS)</strong> veya yerel sunucu (<code>http://localhost</code>) üzerinden açın.
+            </div>
+        `;
+    } else if (!env.isSecure) {
+        guidanceHtml = `
+            <div class="notif-banner notif-banner-danger">
+                🔒 <strong>HTTPS Gerekli:</strong> Mobil bildirimler yalnızca <strong>HTTPS</strong> veya <code>localhost</code> üzerinden çalışır. (Mevcut adres: <code>${escapeHtml(window.location.origin)}</code>)
             </div>
         `;
     } else if (env.iosNeedsInstall) {
@@ -5370,14 +5444,20 @@ function renderNotificationsView() {
             </div>
         `;
     } else if (env.permission === 'denied') {
+        const originLabel = escapeHtml(window.location.origin || window.location.href);
         guidanceHtml = `
-            <div class="notif-banner notif-banner-danger">
-                🚫 <strong>Bildirim İzni Engellenmiş:</strong> Tarayıcınızın site ayarlarından bu uygulama için bildirimlere izin verip sayfayı yenileyin.
+            <div class="notif-banner notif-banner-warning">
+                ⚠️ <strong>Tarayıcı bu site için bildirim iznini "engelli" bildiriyor</strong> (<code>${originLabel}</code>).<br>
+                • Telefon genelinde bildirimler açık olsa bile, tarayıcıda <strong>bu siteye özel izin</strong> kapalı kalmış olabilir (veya Gizli Sekme kullanılıyor olabilir).<br>
+                • Adres çubuğundaki <strong>kilit / ayar simgesi → İzinler → Bildirimler → İzin Ver</strong> yaptıktan sonra aşağıdaki yenileme butonuna basın.
+                <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" class="btn-info" style="margin: 0; padding: 0.45rem 0.8rem;" onclick="recheckNotificationPermission()">🔄 İzni Tekrar Kontrol Et</button>
+                    <button type="button" class="btn-secondary" style="margin: 0; padding: 0.45rem 0.8rem; font-size: 0.8rem;" onclick="window.location.reload()">↻ Sayfayı Yenile</button>
+                </div>
             </div>
         `;
     }
 
-    const canEnable = env.isSecure && !env.iosNeedsInstall && env.supportsNotification && env.permission !== 'denied';
     const targetOptionsHtml = REMINDER_TARGET_VIEWS.map(item =>
         `<option value="${item.url}" ${(cfg.url || './index.html#milk') === item.url ? 'selected' : ''}>${item.label}</option>`
     ).join('');
@@ -5401,7 +5481,7 @@ function renderNotificationsView() {
 
             <div class="notif-action-row" style="margin-top: 0.5rem;">
                 ${!isActive
-                    ? `<button type="button" class="btn-success" onclick="enableMorningReminder()" ${!canEnable ? 'disabled style="opacity:0.55; cursor:not-allowed;"' : ''}>🔔 Sabah Hatırlatıcısını Aç</button>`
+                    ? `<button type="button" class="btn-success" onclick="enableMorningReminder()">🔔 Sabah Hatırlatıcısını Aç</button>`
                     : `<button type="button" class="btn-danger" onclick="disableMorningReminder()">🔕 Hatırlatıcıyı Kapat</button>`
                 }
             </div>
@@ -5437,8 +5517,8 @@ function renderNotificationsView() {
                     Cihazınızda bildirimin nasıl göründüğünü ve tıklandığında ilgili sayfayı açtığını hemen test edebilirsiniz.
                 </p>
                 <div class="notif-action-row">
-                    <button type="button" class="btn-info" onclick="sendTestMorningNotification(0)" ${!canEnable ? 'disabled style="opacity:0.55; cursor:not-allowed;"' : ''}>🔔 Hemen Test Bildirimi Gönder</button>
-                    <button type="button" class="btn-warning" onclick="sendTestMorningNotification(5)" ${!canEnable ? 'disabled style="opacity:0.55; cursor:not-allowed;"' : ''}>⏱️ 5 Saniye Sonra Test Et</button>
+                    <button type="button" class="btn-info" onclick="sendTestMorningNotification(0)">🔔 Hemen Test Bildirimi Gönder</button>
+                    <button type="button" class="btn-warning" onclick="sendTestMorningNotification(5)">⏱️ 5 Saniye Sonra Test Et</button>
                 </div>
             </div>
 
@@ -5463,9 +5543,25 @@ function renderNotificationsView() {
 }
 
 async function ensureNotificationPermissionInteractive() {
+    await syncNotificationPermissionState();
     const env = getMobileNotificationEnv();
+
+    if (env.isFileProtocol) {
+        Swal.fire({
+            title: 'Yerel Dosyada (file://) Çalışmaz',
+            html: 'Uygulamayı doğrudan <code>index.html</code> dosyasına çift tıklayarak açtınız. Tarayıcılar <code>file://</code> adreslerinde bildirim iznini otomatik engeller.<br><br>Lütfen <b>GitHub Pages (HTTPS)</b> veya <b>http://localhost</b> üzerinden açarak deneyin.',
+            icon: 'warning',
+            confirmButtonText: 'Anladım'
+        });
+        return false;
+    }
     if (!env.isSecure) {
-        Swal.fire({ title: 'HTTPS Gerekli', text: 'Bildirimler yalnızca HTTPS veya localhost üzerinden çalışır.', icon: 'warning', confirmButtonText: 'Tamam' });
+        Swal.fire({
+            title: 'HTTPS Gerekli',
+            text: `Bildirimler yalnızca HTTPS veya localhost üzerinden çalışır. Mevcut adres: ${window.location.origin}`,
+            icon: 'warning',
+            confirmButtonText: 'Tamam'
+        });
         return false;
     }
     if (env.iosNeedsInstall) {
@@ -5481,33 +5577,70 @@ async function ensureNotificationPermissionInteractive() {
         Swal.fire({ title: 'Desteklenmiyor', text: 'Bu tarayıcı bildirim özelliğini desteklemiyor.', icon: 'error', confirmButtonText: 'Tamam' });
         return false;
     }
-    if (Notification.permission === 'granted') {
+    if (env.permission === 'granted') {
         return true;
     }
-    if (Notification.permission === 'denied') {
+
+    // Tarayıcıya izni her zaman taze olarak sor (ayarlardan yeni açıldıysa veya sıfırlandıysa hemen yakalar)
+    const result = await requestBrowserNotificationPermission();
+    await syncNotificationPermissionState();
+
+    if (result === 'granted' || getMobileNotificationEnv().permission === 'granted') {
+        return true;
+    }
+
+    renderNotificationsView();
+
+    if (result === 'denied') {
+        const originText = escapeHtml(window.location.origin || window.location.href);
         Swal.fire({
-            title: 'Bildirim İzni Engelli',
-            text: 'Tarayıcınızın site ayarlarından bildirim iznini açıp sayfayı yenileyin.',
+            title: 'Tarayıcı Site İzni Kapalı',
+            html: `
+                <div style="text-align: left; font-size: 0.9rem; line-height: 1.5;">
+                    <p style="margin-top: 0;">Telefonunuzun genel bildirimleri açık olsa bile tarayıcı şu an <b>${originText}</b> sitesi için <code>denied</code> (engelli) döndürüyor.</p>
+                    <p style="margin-bottom: 6px;"><b>Kontrol edilecek 3 nokta:</b></p>
+                    <ol style="margin: 0; padding-left: 1.2rem;">
+                        <li><b>Site izni:</b> Adres çubuğundaki kilit/ayar simgesine (veya Android'de ⋮ → Bilgi → İzinler) dokunup <b>Bildirimler → İzin Ver</b> seçin.</li>
+                        <li><b>Gizli Sekme:</b> Gizli sekmede tarayıcılar bildirimleri otomatik engeller; normal sekmede açın.</li>
+                        <li><b>Yeni açtıysanız:</b> Aşağıdaki <b>Sayfayı Yenile</b> butonuna basarak yeni iznin geçerli olmasını sağlayın.</li>
+                    </ol>
+                </div>
+            `,
             icon: 'warning',
-            confirmButtonText: 'Tamam'
+            showCancelButton: true,
+            confirmButtonText: '↻ Sayfayı Yenile',
+            cancelButtonText: 'Kapat',
+            confirmButtonColor: '#0056b3'
+        }).then(res => {
+            if (res.isConfirmed) {
+                window.location.reload();
+            }
         });
         return false;
     }
 
-    const result = await Notification.requestPermission();
-    updateTopNotificationIndicator();
-    if (result !== 'granted') {
+    Swal.fire({
+        title: 'İzin Verilmedi',
+        text: 'Hatırlatma bildirimi gönderebilmek için açılan tarayıcı penceresinde "İzin Ver" seçeneğine dokunun.',
+        icon: 'warning',
+        confirmButtonText: 'Tamam'
+    });
+    return false;
+}
+
+window.recheckNotificationPermission = async function () {
+    const ok = await ensureNotificationPermissionInteractive();
+    if (ok) {
         renderNotificationsView();
         Swal.fire({
-            title: 'İzin Verilmedi',
-            text: 'Hatırlatma bildirimi gönderebilmek için bildirim iznine onay vermeniz gerekiyor.',
-            icon: 'warning',
-            confirmButtonText: 'Tamam'
+            title: 'İzin Aktif! ✅',
+            text: 'Bildirim izni doğrulandı. Şimdi hatırlatıcıyı açabilir veya test bildirimi gönderebilirsiniz.',
+            icon: 'success',
+            timer: 1800,
+            showConfirmButton: false
         });
-        return false;
     }
-    return true;
-}
+};
 
 window.enableMorningReminder = async function () {
     const permitted = await ensureNotificationPermissionInteractive();
